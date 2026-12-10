@@ -880,6 +880,7 @@ async function recoverOutgoingTransfer(file) {
             state.ranges,
             outgoingTransfer.totalChunks
         );
+        outgoingTransfer.started = true;
 
         return "resume";
     }
@@ -891,6 +892,7 @@ async function recoverOutgoingTransfer(file) {
         outgoingTransfer.id,
         outgoingTransfer.totalChunks
     );
+    outgoingTransfer.started = true;
 
     return "restart";
 }
@@ -912,6 +914,7 @@ async function sendOneFile(file) {
             file: file,
             totalChunks: totalChunks,
             acknowledged: new Set(),
+            started: false,
             startTime: Date.now()
         };
     }
@@ -924,20 +927,31 @@ async function sendOneFile(file) {
     setTransferLabel("Preparing " + file.name);
     setMessage("Waiting for receiver...");
 
-    // Start a new transfer, or recover it if the connection drops mid-handshake.
-    try {
-        await announceFileStart(file, fileId, totalChunks);
-    } catch (error) {
-        if (transfer.cancelled) throw error;
-        if (connection && connection.open) throw error;
-
-        setMessage("Connection lost. Waiting to resume...");
+    // Start a new transfer, or recover the existing one after a previous interruption.
+    if (outgoingTransfer.started) {
         const recovery = await recoverOutgoingTransfer(file);
 
         if (recovery === "saved") {
             setMessage(file.name + " was already received successfully.");
             outgoingTransfer = null;
             return;
+        }
+    } else {
+        try {
+            await announceFileStart(file, fileId, totalChunks);
+            outgoingTransfer.started = true;
+        } catch (error) {
+            if (transfer.cancelled) throw error;
+            if (connection && connection.open) throw error;
+
+            setMessage("Connection lost. Waiting to resume...");
+            const recovery = await recoverOutgoingTransfer(file);
+
+            if (recovery === "saved") {
+                setMessage(file.name + " was already received successfully.");
+                outgoingTransfer = null;
+                return;
+            }
         }
     }
 
