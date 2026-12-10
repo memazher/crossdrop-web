@@ -6,7 +6,7 @@
    ========================================================= */
 
 "use strict";
-
+const $ = (id) => document.getElementById(id);
 // PERFORMANCE SETTINGS
 
 // PERFORMANCE SETTINGS - CROSSDROP v1.6
