@@ -26,31 +26,6 @@ const BUFFER_CHECK_INTERVAL = 25;
 let currentWindowSize = START_WINDOW_SIZE;
 
 
-let peer = null;
-let connection = null;
-
-let selectedFiles = [];
-let receiverBuffer = new Map();
-
-let transfer = {
-    sending: false,
-    cancelled: false,
-    currentFileId: null,
-    fileName: "",
-    fileSize: 0,
-    mimeType: "application/octet-stream",
-    totalChunks: 0,
-    receivedBytes: 0
-};
-
-const pendingAcks = new Map();
-const pendingControls = new Map();
-
-const $ = (id) => document.getElementById(id);
-
-const sleep = (ms) =>
-    new Promise(resolve => setTimeout(resolve, ms));
-
 
 /* =========================================================
    UI HELPERS
