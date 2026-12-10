@@ -845,6 +845,11 @@ function setupConnection(conn, initiatedByUs = false) {
         reconnectAttempts = 0;
         setStatus("Connected");
         updateButtons();
+
+        if (restoreResumeRequested && outgoingTransfer) {
+            restoreResumeRequested = false;
+            setTimeout(() => sendFiles(), 0);
+        }
     }
 }
 
