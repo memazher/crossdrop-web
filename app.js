@@ -1,7 +1,7 @@
 
 /* =========================================================
-   CROSSDROP v1.5
-   Optimized WebRTC File Transfer
+   CROSSDROP v1.7 - PHASE 1
+   WebRTC File Transfer + Automatic Reconnection
    PeerJS + Windowed ACK + Buffer Management
    ========================================================= */
 
@@ -27,6 +27,13 @@ let currentWindowSize = START_WINDOW_SIZE;
 
 let peer = null;
 let connection = null;
+
+let remotePeerId = null;
+let reconnectEnabled = false;
+let reconnectTimer = null;
+let reconnectAttempts = 0;
+const RECONNECT_BASE_DELAY = 2000;
+const RECONNECT_MAX_DELAY = 15000;
 
 let selectedFiles = [];
 let receiverBuffer = new Map();
@@ -437,10 +444,75 @@ function finishReceiving(message) {
    CONNECTION SETUP
    ========================================================= */
 
-function setupConnection(conn) {
+function scheduleReconnect() {
+    if (
+        !reconnectEnabled ||
+        !remotePeerId ||
+        !peer ||
+        peer.destroyed ||
+        reconnectTimer
+    ) {
+        return;
+    }
+
+    const delay = Math.min(
+        RECONNECT_MAX_DELAY,
+        RECONNECT_BASE_DELAY * Math.pow(2, Math.min(reconnectAttempts, 3))
+    );
+
+    reconnectAttempts++;
+
+    setStatus("Reconnecting...");
+    setMessage("Connection lost. Retrying automatically...");
+
+    reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+
+        if (
+            !reconnectEnabled ||
+            !remotePeerId ||
+            !peer ||
+            peer.destroyed
+        ) {
+            return;
+        }
+
+        if (connection && connection.open) return;
+
+        if (!peer.open) {
+            scheduleReconnect();
+            return;
+        }
+
+        try {
+            const nextConnection = peer.connect(remotePeerId, {
+                reliable: true,
+                serialization: "binary"
+            });
+
+            setupConnection(nextConnection, true);
+        } catch (error) {
+            console.warn("Reconnect attempt failed:", error);
+            scheduleReconnect();
+        }
+    }, delay);
+}
+
+function setupConnection(conn, initiatedByUs = false) {
     connection = conn;
 
+    if (initiatedByUs && conn.peer) {
+        remotePeerId = conn.peer;
+        reconnectEnabled = true;
+    }
+
     conn.on("open", () => {
+        if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
+
+        reconnectAttempts = 0;
         setStatus("Connected");
         setMessage("Device connected successfully");
         updateButtons();
@@ -453,6 +525,8 @@ function setupConnection(conn) {
     });
 
     conn.on("close", () => {
+        if (connection !== conn) return;
+
         setStatus("Disconnected");
         setMessage("Connection closed");
 
@@ -460,18 +534,28 @@ function setupConnection(conn) {
 
         connection = null;
         updateButtons();
+        scheduleReconnect();
     });
 
     conn.on("error", error => {
         console.error("Connection error:", error);
 
-        setMessage("Connection error");
+        if (connection !== conn) return;
 
+        setMessage("Connection error");
         rejectPending(new Error("Connection error"));
+        connection = null;
         updateButtons();
+        scheduleReconnect();
     });
 
     if (conn.open) {
+        if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
+
+        reconnectAttempts = 0;
         setStatus("Connected");
         updateButtons();
     }
@@ -521,7 +605,7 @@ function initializePeer() {
         });
 
         peer.on("connection", conn => {
-            setupConnection(conn);
+            setupConnection(conn, false);
             setMessage("Device connected");
         });
 
@@ -530,6 +614,10 @@ function initializePeer() {
 
             if (peer && !peer.destroyed) {
                 peer.reconnect();
+            }
+
+            if (reconnectEnabled) {
+                scheduleReconnect();
             }
         });
 
@@ -572,6 +660,15 @@ function connectToDevice() {
         return;
     }
 
+    if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+    }
+
+    remotePeerId = remoteId;
+    reconnectEnabled = true;
+    reconnectAttempts = 0;
+
     setMessage("Connecting...");
     setStatus("Connecting...");
 
@@ -580,7 +677,7 @@ function connectToDevice() {
         serialization: "binary"
     });
 
-    setupConnection(conn);
+    setupConnection(conn, true);
 }
 
 /* =========================================================
