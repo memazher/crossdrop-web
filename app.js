@@ -57,6 +57,8 @@ let outgoingTransfer = null;
 let receivedFileSavedId = null;
 let restoreCandidate = null;
 let restoreResumeRequested = false;
+let restoredReceiverActive = false;
+let persistentReceiverAvailable = true;
 const PEER_ID_STORAGE_KEY = "crossdrop-peer-id-v18";
 const REMOTE_PEER_STORAGE_KEY = "crossdrop-remote-peer-id-v18";
 
@@ -103,8 +105,10 @@ async function saveReceiverRecord(status = "active") {
         });
         return true;
     } catch (error) {
-        console.error("Could not persist receiver transfer:", error);
-        throw error;
+        persistentReceiverAvailable = false;
+        console.warn("Receiver persistence unavailable; continuing in memory:", error);
+        setMessage("Local storage is unavailable. This transfer can continue, but receiver-side refresh recovery is disabled.");
+        return false;
     }
 }
 
@@ -184,6 +188,7 @@ async function restorePersistentState() {
             .sort((a, b) => b.updatedAt - a.updatedAt)[0];
 
         if (activeReceiver) {
+            restoredReceiverActive = true;
             transfer.currentFileId = activeReceiver.id;
             transfer.fileName = activeReceiver.fileName;
             transfer.fileSize = activeReceiver.fileSize;
@@ -480,7 +485,8 @@ async function handleMessage(message) {
     }
 
     if (message.type === "resume-request") {
-        const stored = await CrossDropStore.getMeta(message.id);
+        let stored = null;
+        try { stored = await CrossDropStore.getMeta(message.id); } catch (_) {}
 
         if (receivedFileSavedId === message.id ||
             (stored && stored.role === "receiver" && stored.status === "completed")) {
@@ -604,13 +610,24 @@ async function receiveChunk(message) {
 
         // Persist the chunk before ACK so the sender can safely skip it after a reload.
         if (!receiverBuffer.has(index)) {
-            await CrossDropStore.putChunk(transfer.currentFileId, index, buffer);
+            if (persistentReceiverAvailable) {
+                try {
+                    await CrossDropStore.putChunk(transfer.currentFileId, index, buffer);
+                } catch (storageError) {
+                    persistentReceiverAvailable = false;
+                    console.warn("Chunk persistence unavailable; continuing in memory:", storageError);
+                    setMessage("Local storage is full or unavailable. Continuing without refresh recovery.");
+                }
+            }
             receiverBuffer.set(index, buffer);
             transfer.receivedBytes += buffer.byteLength;
+        }
+
+        if (persistentReceiverAvailable) {
             await saveReceiverRecord("active");
         }
 
-        // ACK only after IndexedDB confirms the chunk is stored.
+        // ACK only after the chunk is stored in memory and, when available, IndexedDB.
         sendMessage({
             type: "ack",
             id: id
@@ -696,7 +713,7 @@ async function finishReceiving(message) {
     receivedFileSavedId = message.id;
     await saveReceiverRecord("completed");
     receiverBuffer.clear();
-    await CrossDropStore.deleteChunks(message.id);
+    try { await CrossDropStore.deleteChunks(message.id); } catch (error) { console.warn(error); }
 
     sendMessage({
         type: "file-saved",
@@ -861,7 +878,9 @@ function initializePeer() {
             if (code) code.textContent = id;
 
             setStatus("Ready");
-            setMessage("Your device is ready");
+            setMessage(restoredReceiverActive
+                ? "Interrupted incoming transfer restored. Waiting for the sender to reconnect."
+                : "Your device is ready");
 
             const qr = $("qrCode");
 
@@ -1176,7 +1195,7 @@ async function sendOneFile(file) {
 
         if (recovery === "saved") {
             setMessage(file.name + " was already received successfully.");
-            await CrossDropStore.deleteTransfer(outgoingTransfer.id);
+            await CrossDropStore.deleteTransfer(outgoingTransfer.id).catch(console.warn);
             outgoingTransfer = null;
             return;
         }
@@ -1193,7 +1212,7 @@ async function sendOneFile(file) {
 
             if (recovery === "saved") {
                 setMessage(file.name + " was already received successfully.");
-                await CrossDropStore.deleteTransfer(outgoingTransfer.id);
+                await CrossDropStore.deleteTransfer(outgoingTransfer.id).catch(console.warn);
                 outgoingTransfer = null;
                 return;
             }
@@ -1264,7 +1283,7 @@ async function sendOneFile(file) {
                 const recovery = await recoverOutgoingTransfer(file);
 
                 if (recovery === "saved") {
-                    await CrossDropStore.deleteTransfer(outgoingTransfer.id);
+                    await CrossDropStore.deleteTransfer(outgoingTransfer.id).catch(console.warn);
                     outgoingTransfer = null;
                     return;
                 }
@@ -1340,7 +1359,7 @@ async function sendOneFile(file) {
             const recovery = await recoverOutgoingTransfer(file);
 
             if (recovery === "saved") {
-                await CrossDropStore.deleteTransfer(fileId);
+                await CrossDropStore.deleteTransfer(fileId).catch(console.warn);
                 break;
             }
         }
@@ -1363,7 +1382,7 @@ async function sendOneFile(file) {
         speed + " MB/s"
     );
 
-    await CrossDropStore.deleteTransfer(fileId);
+    await CrossDropStore.deleteTransfer(fileId).catch(console.warn);
     outgoingTransfer = null;
 }
 
