@@ -461,38 +461,24 @@ function setupConnection(conn) {
    ========================================================= */
 
 
+
+
 function initializePeer() {
     setStatus("Starting...");
-    setMessage("Connecting to PeerJS server...");
+    setMessage("Connecting to pairing service...");
 
     if (typeof Peer === "undefined") {
         setStatus("PeerJS unavailable");
-        setMessage("PeerJS library failed to load");
+        setMessage("PeerJS failed to load");
         return;
     }
 
     try {
-        peer = new Peer({
-            host: "0.peerjs.com",
-            port: 443,
-            path: "/",
-            secure: true,
-            debug: 3
-        });
-
-        const startupTimer = setTimeout(() => {
-            if (peer && !peer.open) {
-                setStatus("Signaling timeout");
-                setMessage(
-                    "Could not connect to PeerJS server. Check your network."
-                );
-            }
-        }, 15000);
+        peer = new Peer();
 
         peer.on("open", id => {
-            clearTimeout(startupTimer);
-
             const code = $("myCode");
+
             if (code) code.textContent = id;
 
             setStatus("Ready");
@@ -502,6 +488,7 @@ function initializePeer() {
 
             if (qr && typeof QRCode !== "undefined") {
                 qr.innerHTML = "";
+
                 new QRCode(qr, {
                     text: id,
                     width: 180,
@@ -514,11 +501,11 @@ function initializePeer() {
 
         peer.on("connection", conn => {
             setupConnection(conn);
+            setMessage("Device connected");
         });
 
         peer.on("disconnected", () => {
             setStatus("Signaling disconnected");
-            setMessage("Reconnecting to signaling server...");
 
             if (peer && !peer.destroyed) {
                 peer.reconnect();
@@ -526,19 +513,14 @@ function initializePeer() {
         });
 
         peer.on("error", error => {
-            clearTimeout(startupTimer);
-
-            console.error("PeerJS error:", error);
+            console.error("Peer error:", error);
 
             setStatus("Connection error");
-            setMessage(
-                "PeerJS: " + error.type +
-                " - " + error.message
-            );
+            setMessage("PeerJS error: " + error.type);
         });
 
     } catch (error) {
-        console.error("Startup error:", error);
+        console.error(error);
 
         setStatus("Startup failed");
         setMessage(error.message);
