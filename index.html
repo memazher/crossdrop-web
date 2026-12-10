@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#10131d" />
+  <title>CrossDrop — Send files directly</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand-mark">↗</div>
+      <div><h1>CrossDrop</h1><p>Send files. Skip the cables.</p></div>
+      <span class="pill">BETA</span>
+    </header>
+
+    <section class="hero">
+      <p class="eyebrow">DEVICE-TO-DEVICE SHARING</p>
+      <h2>Move files<br><span>without the hassle.</span></h2>
+      <p class="intro">Connect two devices, then send photos, videos, documents, and other files over a peer-to-peer connection.</p>
+    </section>
+
+    <section class="panel connection-panel">
+      <div class="panel-heading"><div><p class="eyebrow">YOUR DEVICE</p><h3>Ready to connect</h3></div><span id="connectionStatus" class="status"><i></i> Starting…</span></div>
+      <div class="pairing-grid">
+        <div class="code-card"><span class="muted-label">YOUR DEVICE CODE</span><strong id="myCode">------</strong><button id="copyCode" class="text-button" type="button">Copy code</button></div>
+        <div class="qr-card"><div id="qrCode" aria-label="Pairing QR code"></div><span>Scan with the other device</span></div>
+      </div>
+      <div class="join-row"><label for="peerCode">Connect to another device</label><div class="join-controls"><input id="peerCode" maxlength="32" placeholder="Enter device code" autocomplete="off" /><button id="connectBtn" type="button">Connect</button></div></div>
+      <p class="hint">Both devices need internet for initial pairing. Once connected, file data is sent over a WebRTC peer connection when direct connectivity is available.</p>
+    </section>
+
+    <section class="panel transfer-panel">
+      <div class="panel-heading"><div><p class="eyebrow">FILE TRANSFER</p><h3>Send something</h3></div><span class="file-icon">⇧</span></div>
+      <label class="dropzone" for="fileInput"><span class="upload-icon">＋</span><strong>Choose files to send</strong><span>Photos, videos, PDFs, and more</span><small>Choose one or more files</small></label>
+      <input id="fileInput" type="file" multiple hidden />
+      <div id="selectedFiles" class="selected-files" aria-live="polite">No files selected</div>
+      <div class="progress-wrap"><div class="progress-label"><span id="transferLabel">Waiting for a connection</span><span id="progressPercent">0%</span></div><div class="progress-track"><div id="progressBar" class="progress-bar"></div></div></div>
+      <div class="actions"><button id="sendBtn" type="button" disabled>Send files</button><button id="cancelBtn" class="secondary-button" type="button" disabled>Cancel</button></div>
+      <p id="message" class="message" role="status">Connect to another device to begin.</p>
+    </section>
+
+    <footer><span>CrossDrop is an experimental browser prototype.</span><span>Keep this page open during transfers.</span></footer>
+  </main>
+  <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
