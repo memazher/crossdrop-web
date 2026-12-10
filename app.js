@@ -8,37 +8,21 @@
 "use strict";
 
 // PERFORMANCE SETTINGS
-const CHUNK_SIZE = 48 * 1024;
-const WINDOW_SIZE = 8;
+
+// PERFORMANCE SETTINGS - CROSSDROP v1.6
+const CHUNK_SIZE = 128 * 1024; // 128 KB
+const START_WINDOW_SIZE = 8;
+const MIN_WINDOW_SIZE = 4;
+const MAX_WINDOW_SIZE = 24;
+
 const ACK_TIMEOUT = 30000;
 const MAX_RETRIES = 4;
-const BUFFER_LIMIT = 1024 * 1024;
+
+const BUFFER_LIMIT = 4 * 1024 * 1024;
 const BUFFER_CHECK_INTERVAL = 25;
 
-let peer = null;
-let connection = null;
+let currentWindowSize = START_WINDOW_SIZE;
 
-let selectedFiles = [];
-let receiverBuffer = new Map();
-
-let transfer = {
-    sending: false,
-    cancelled: false,
-    currentFileId: null,
-    fileName: "",
-    fileSize: 0,
-    mimeType: "application/octet-stream",
-    totalChunks: 0,
-    receivedBytes: 0
-};
-
-const pendingAcks = new Map();
-const pendingControls = new Map();
-
-const $ = (id) => document.getElementById(id);
-
-const sleep = (ms) =>
-    new Promise(resolve => setTimeout(resolve, ms));
 
 /* =========================================================
    UI HELPERS
@@ -575,9 +559,9 @@ function connectToDevice() {
    SEND ONE CHUNK WITH RETRIES
    ========================================================= */
 
+
 async function sendChunkWithRetry(index, buffer, fileId) {
-    const id =
-        fileId + "-" + index;
+    const id = fileId + "-" + index;
 
     for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
         if (transfer.cancelled) {
@@ -602,28 +586,19 @@ async function sendChunkWithRetry(index, buffer, fileId) {
             });
 
             await ackPromise;
-            return;
+            return attempt;
 
         } catch (error) {
             if (error.message !== "ACK_TIMEOUT") {
                 const pending = pendingAcks.get(id);
-
-                if (pending) {
-                    pending.reject(error);
-                }
-
+                if (pending) pending.reject(error);
                 throw error;
             }
 
-            console.warn(
-                "Retry chunk " + index +
-                ", attempt " + attempt
-            );
+            console.warn("Retry chunk", index, "attempt", attempt);
 
             if (attempt === MAX_RETRIES) {
-                throw new Error(
-                    "ACK timeout at chunk " + index
-                );
+                throw new Error("ACK timeout at chunk " + index);
             }
         }
     }
@@ -633,25 +608,21 @@ async function sendChunkWithRetry(index, buffer, fileId) {
    SEND FILE USING WINDOWED TRANSFER
    ========================================================= */
 
+
 async function sendOneFile(file) {
-    const fileId =
-        Date.now() + "-" +
+    const fileId = Date.now() + "-" +
         Math.random().toString(36).slice(2);
 
-    const totalChunks = Math.ceil(
-        file.size / CHUNK_SIZE
-    );
+    const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
 
     transfer.currentFileId = fileId;
+    currentWindowSize = START_WINDOW_SIZE;
 
     setProgress(0);
     setTransferLabel("Preparing " + file.name);
     setMessage("Waiting for receiver...");
 
-    const readyPromise = waitForControl(
-        "file-ready",
-        fileId
-    );
+    const readyPromise = waitForControl("file-ready", fileId);
 
     sendMessage({
         type: "file-start",
@@ -667,12 +638,7 @@ async function sendOneFile(file) {
     const startTime = Date.now();
     let acknowledgedBytes = 0;
 
-    // Send chunks in parallel windows.
-    for (
-        let base = 0;
-        base < totalChunks;
-        base += WINDOW_SIZE
-    ) {
+    for (let base = 0; base < totalChunks;) {
         if (transfer.cancelled) {
             throw new Error("Transfer cancelled");
         }
@@ -681,55 +647,57 @@ async function sendOneFile(file) {
             throw new Error("Connection lost");
         }
 
+        const windowSize = currentWindowSize;
+        const end = Math.min(base + windowSize, totalChunks);
+        const windowStart = Date.now();
         const tasks = [];
-
-        const end = Math.min(
-            base + WINDOW_SIZE,
-            totalChunks
-        );
 
         for (let i = base; i < end; i++) {
             const start = i * CHUNK_SIZE;
-            const finish = Math.min(
-                start + CHUNK_SIZE,
-                file.size
-            );
+            const finish = Math.min(start + CHUNK_SIZE, file.size);
 
-            const buffer = await file
-                .slice(start, finish)
-                .arrayBuffer();
+            const buffer = await file.slice(start, finish).arrayBuffer();
 
-            const task = sendChunkWithRetry(
-                i,
-                buffer,
-                fileId
-            ).then(() => {
-                acknowledgedBytes += buffer.byteLength;
-            });
+            const task = sendChunkWithRetry(i, buffer, fileId)
+                .then(attempts => {
+                    acknowledgedBytes += buffer.byteLength;
+                    return attempts;
+                });
 
             tasks.push(task);
         }
 
-        // Wait for all ACKs in this window.
-        await Promise.all(tasks);
+        const attemptsUsed = await Promise.all(tasks);
+        const elapsed = Date.now() - windowStart;
+        const hadRetry = attemptsUsed.some(value => value > 1);
+
+        // Adapt window according to network performance.
+        if (hadRetry || elapsed > 15000) {
+            currentWindowSize = Math.max(
+                MIN_WINDOW_SIZE,
+                currentWindowSize - 4
+            );
+        } else if (elapsed < 8000) {
+            currentWindowSize = Math.min(
+                MAX_WINDOW_SIZE,
+                currentWindowSize + 4
+            );
+        }
+
+        base = end;
 
         const percent = file.size
             ? (acknowledgedBytes / file.size) * 100
             : 100;
 
         setProgress(percent);
-
         setMessage(
             "Sending " + file.name +
             " · " + Math.round(percent) + "%"
         );
     }
 
-    // Ask receiver to finish and save.
-    const savedPromise = waitForControl(
-        "file-saved",
-        fileId
-    );
+    const savedPromise = waitForControl("file-saved", fileId);
 
     sendMessage({
         type: "file-end",
@@ -750,14 +718,12 @@ async function sendOneFile(file) {
     setTransferLabel("Transfer completed");
 
     setMessage(
-        file.name +
-        " completed · " +
-        seconds +
-        " seconds · " +
-        speed +
-        " MB/s"
+        file.name + " completed · " +
+        seconds + " seconds · " +
+        speed + " MB/s"
     );
 }
+
 
 /* =========================================================
    SEND SELECTED FILES
