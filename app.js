@@ -244,7 +244,7 @@ function handleMessage(message) {
 
     // Incoming file chunk
     if (message.type === "chunk") {
-        receiveChunk(message);
+        receiveChunk(message).catch(console.error);
         return;
     }
 
@@ -270,7 +270,8 @@ function handleMessage(message) {
    RECEIVE CHUNK
    ========================================================= */
 
-function receiveChunk(message) {
+
+async function receiveChunk(message) {
     const { id, index, data } = message;
 
     if (
@@ -278,36 +279,57 @@ function receiveChunk(message) {
         index < 0 ||
         index >= transfer.totalChunks
     ) {
+        console.error("Invalid chunk index:", index);
         return;
     }
 
-    if (!(data instanceof ArrayBuffer)) {
-        setMessage("Invalid data received");
-        return;
+    try {
+        let buffer;
+
+        // Handle different binary data formats
+        if (data instanceof ArrayBuffer) {
+            buffer = data;
+
+        } else if (data instanceof Blob) {
+            buffer = await data.arrayBuffer();
+
+        } else if (ArrayBuffer.isView(data)) {
+            buffer = data.buffer.slice(
+                data.byteOffset,
+                data.byteOffset + data.byteLength
+            );
+
+        } else {
+            console.error("Unsupported chunk format:", data);
+            setMessage("Unsupported data format received");
+            return;
+        }
+
+        if (!receiverBuffer.has(index)) {
+            receiverBuffer.set(index, buffer);
+            transfer.receivedBytes += buffer.byteLength;
+        }
+
+        // ACK only after successfully receiving the chunk
+        sendMessage({
+            type: "ack",
+            id: id
+        });
+
+        const percent = transfer.fileSize > 0
+            ? (transfer.receivedBytes / transfer.fileSize) * 100
+            : 100;
+
+        setProgress(percent);
+
+        setMessage(
+            "Receiving: " + Math.round(percent) + "%"
+        );
+
+    } catch (error) {
+        console.error("Chunk receive error:", error);
+        setMessage("Chunk receiving failed: " + error.message);
     }
-
-    // Ignore duplicate chunks but acknowledge them again.
-    if (!receiverBuffer.has(index)) {
-        receiverBuffer.set(index, data);
-        transfer.receivedBytes += data.byteLength;
-    }
-
-    sendMessage({
-        type: "ack",
-        id: id
-    });
-
-    const percent = transfer.fileSize
-        ? (transfer.receivedBytes / transfer.fileSize) * 100
-        : 100;
-
-    setProgress(percent);
-
-    setMessage(
-        "Receiving: " +
-        Math.round(percent) +
-        "%"
-    );
 }
 
 /* =========================================================
