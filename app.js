@@ -65,11 +65,14 @@ const REMOTE_PEER_STORAGE_KEY = "crossdrop-remote-peer-id-v18";
 async function saveSenderRecord() {
     if (!outgoingTransfer || !window.CrossDropStore) return false;
     try {
+        if (!outgoingTransfer.fileStored) {
+            await CrossDropStore.putFile(outgoingTransfer.id, outgoingTransfer.file);
+            outgoingTransfer.fileStored = true;
+        }
         await CrossDropStore.putMeta({
             id: outgoingTransfer.id,
             role: "sender",
             status: "active",
-            file: outgoingTransfer.file,
             fileName: outgoingTransfer.file.name,
             fileSize: outgoingTransfer.file.size,
             mimeType: outgoingTransfer.file.type || "application/octet-stream",
@@ -140,6 +143,7 @@ function addRestoreButton(record) {
                 totalChunks: record.totalChunks,
                 acknowledged: new Set(record.acknowledged || []),
                 started: !!record.started,
+                fileStored: true,
                 startTime: record.startTime || Date.now()
             };
             selectedFiles = [file];
@@ -176,7 +180,7 @@ async function restorePersistentState() {
 
         const records = await CrossDropStore.getAllMeta();
         const activeSender = records
-            .filter(item => item.role === "sender" && item.status === "active" && item.file)
+            .filter(item => item.role === "sender" && item.status === "active")
             .sort((a, b) => b.updatedAt - a.updatedAt)[0];
 
         const activeReceiver = records
@@ -211,8 +215,13 @@ async function restorePersistentState() {
         }
 
         if (activeSender) {
-            restoreCandidate = activeSender;
-            addRestoreButton(activeSender);
+            const storedFile = await CrossDropStore.getFile(activeSender.id);
+            if (storedFile) {
+                restoreCandidate = activeSender;
+                addRestoreButton({ ...activeSender, file: storedFile });
+            } else {
+                await CrossDropStore.deleteTransfer(activeSender.id);
+            }
         }
     } catch (error) {
         console.warn("Persistent transfer restore unavailable:", error);
@@ -1181,6 +1190,7 @@ async function sendOneFile(file) {
             totalChunks: totalChunks,
             acknowledged: new Set(),
             started: false,
+            fileStored: false,
             startTime: Date.now()
         };
         await saveSenderRecord();
