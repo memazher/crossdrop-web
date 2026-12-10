@@ -1,7 +1,7 @@
 
 /* =========================================================
-   CROSSDROP v1.5
-   Optimized WebRTC File Transfer
+   CROSSDROP v1.7 - PHASE 1
+   WebRTC File Transfer + Automatic Reconnection
    PeerJS + Windowed ACK + Buffer Management
    ========================================================= */
 
@@ -28,6 +28,13 @@ let currentWindowSize = START_WINDOW_SIZE;
 let peer = null;
 let connection = null;
 
+let remotePeerId = null;
+let reconnectEnabled = false;
+let reconnectTimer = null;
+let reconnectAttempts = 0;
+const RECONNECT_BASE_DELAY = 2000;
+const RECONNECT_MAX_DELAY = 15000;
+
 let selectedFiles = [];
 let receiverBuffer = new Map();
 
@@ -44,6 +51,10 @@ let transfer = {
 
 const pendingAcks = new Map();
 const pendingControls = new Map();
+
+// Keeps the active sender file available while this page remains open.
+let outgoingTransfer = null;
+let receivedFileSavedId = null;
 
 
 
@@ -231,7 +242,8 @@ async function handleMessage(message) {
 
     if (
         message.type === "file-ready" ||
-        message.type === "file-saved"
+        message.type === "file-saved" ||
+        message.type === "resume-state"
     ) {
         const key = message.type + ":" + message.id;
         const item = pendingControls.get(key);
@@ -242,6 +254,7 @@ async function handleMessage(message) {
 
     if (message.type === "file-start") {
         receiverBuffer.clear();
+        receivedFileSavedId = null;
 
         transfer.currentFileId = message.id;
         transfer.fileName = message.name;
@@ -274,6 +287,38 @@ async function handleMessage(message) {
         return;
     }
 
+    if (message.type === "resume-request") {
+        const sameTransfer =
+            transfer.currentFileId === message.id &&
+            transfer.fileSize === message.size &&
+            transfer.totalChunks === message.totalChunks;
+
+        if (receivedFileSavedId === message.id) {
+            sendMessage({
+                type: "resume-state",
+                id: message.id,
+                status: "saved",
+                ranges: []
+            });
+        } else if (sameTransfer) {
+            sendMessage({
+                type: "resume-state",
+                id: message.id,
+                status: "resume",
+                ranges: compressChunkRanges(receiverBuffer.keys())
+            });
+        } else {
+            sendMessage({
+                type: "resume-state",
+                id: message.id,
+                status: "restart",
+                ranges: []
+            });
+        }
+
+        return;
+    }
+
     if (message.type === "chunk") {
         await receiveChunk(message);
         return;
@@ -286,6 +331,8 @@ async function handleMessage(message) {
 
     if (message.type === "cancel") {
         receiverBuffer.clear();
+        transfer.currentFileId = null;
+        receivedFileSavedId = null;
         setProgress(0);
         setMessage("Sender cancelled transfer");
         return;
@@ -425,6 +472,7 @@ function finishReceiving(message) {
     setTransferLabel("Transfer completed");
     setMessage("File received successfully!");
 
+    receivedFileSavedId = message.id;
     receiverBuffer.clear();
 
     sendMessage({
@@ -437,10 +485,75 @@ function finishReceiving(message) {
    CONNECTION SETUP
    ========================================================= */
 
-function setupConnection(conn) {
+function scheduleReconnect() {
+    if (
+        !reconnectEnabled ||
+        !remotePeerId ||
+        !peer ||
+        peer.destroyed ||
+        reconnectTimer
+    ) {
+        return;
+    }
+
+    const delay = Math.min(
+        RECONNECT_MAX_DELAY,
+        RECONNECT_BASE_DELAY * Math.pow(2, Math.min(reconnectAttempts, 3))
+    );
+
+    reconnectAttempts++;
+
+    setStatus("Reconnecting...");
+    setMessage("Connection lost. Retrying automatically...");
+
+    reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+
+        if (
+            !reconnectEnabled ||
+            !remotePeerId ||
+            !peer ||
+            peer.destroyed
+        ) {
+            return;
+        }
+
+        if (connection && connection.open) return;
+
+        if (!peer.open) {
+            scheduleReconnect();
+            return;
+        }
+
+        try {
+            const nextConnection = peer.connect(remotePeerId, {
+                reliable: true,
+                serialization: "binary"
+            });
+
+            setupConnection(nextConnection, true);
+        } catch (error) {
+            console.warn("Reconnect attempt failed:", error);
+            scheduleReconnect();
+        }
+    }, delay);
+}
+
+function setupConnection(conn, initiatedByUs = false) {
     connection = conn;
 
+    if (initiatedByUs && conn.peer) {
+        remotePeerId = conn.peer;
+        reconnectEnabled = true;
+    }
+
     conn.on("open", () => {
+        if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
+
+        reconnectAttempts = 0;
         setStatus("Connected");
         setMessage("Device connected successfully");
         updateButtons();
@@ -453,6 +566,8 @@ function setupConnection(conn) {
     });
 
     conn.on("close", () => {
+        if (connection !== conn) return;
+
         setStatus("Disconnected");
         setMessage("Connection closed");
 
@@ -460,18 +575,28 @@ function setupConnection(conn) {
 
         connection = null;
         updateButtons();
+        scheduleReconnect();
     });
 
     conn.on("error", error => {
         console.error("Connection error:", error);
 
-        setMessage("Connection error");
+        if (connection !== conn) return;
 
+        setMessage("Connection error");
         rejectPending(new Error("Connection error"));
+        connection = null;
         updateButtons();
+        scheduleReconnect();
     });
 
     if (conn.open) {
+        if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
+
+        reconnectAttempts = 0;
         setStatus("Connected");
         updateButtons();
     }
@@ -521,7 +646,7 @@ function initializePeer() {
         });
 
         peer.on("connection", conn => {
-            setupConnection(conn);
+            setupConnection(conn, false);
             setMessage("Device connected");
         });
 
@@ -530,6 +655,10 @@ function initializePeer() {
 
             if (peer && !peer.destroyed) {
                 peer.reconnect();
+            }
+
+            if (reconnectEnabled) {
+                scheduleReconnect();
             }
         });
 
@@ -572,6 +701,15 @@ function connectToDevice() {
         return;
     }
 
+    if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+    }
+
+    remotePeerId = remoteId;
+    reconnectEnabled = true;
+    reconnectAttempts = 0;
+
     setMessage("Connecting...");
     setStatus("Connecting...");
 
@@ -580,7 +718,7 @@ function connectToDevice() {
         serialization: "binary"
     });
 
-    setupConnection(conn);
+    setupConnection(conn, true);
 }
 
 /* =========================================================
@@ -614,6 +752,14 @@ async function sendChunkWithRetry(index, buffer, fileId) {
             });
 
             await ackPromise;
+
+            if (
+                outgoingTransfer &&
+                outgoingTransfer.id === fileId
+            ) {
+                outgoingTransfer.acknowledged.add(index);
+            }
+
             return attempt;
 
         } catch (error) {
@@ -633,22 +779,46 @@ async function sendChunkWithRetry(index, buffer, fileId) {
 }
 
 /* =========================================================
-   SEND FILE USING WINDOWED TRANSFER
+   RESUME HELPERS
    ========================================================= */
 
+function compressChunkRanges(indexes) {
+    const sorted = Array.from(indexes).sort((a, b) => a - b);
+    const ranges = [];
 
-async function sendOneFile(file) {
-    const fileId = Date.now() + "-" +
-        Math.random().toString(36).slice(2);
+    for (const index of sorted) {
+        const last = ranges[ranges.length - 1];
 
-    const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
+        if (!last || index > last[1] + 1) {
+            ranges.push([index, index]);
+        } else {
+            last[1] = index;
+        }
+    }
 
-    transfer.currentFileId = fileId;
-    currentWindowSize = START_WINDOW_SIZE;
+    return ranges;
+}
 
-    setProgress(0);
-    setTransferLabel("Preparing " + file.name);
-    setMessage("Waiting for receiver...");
+async function waitForConnection(timeoutMs = 10 * 60 * 1000) {
+    const deadline = Date.now() + timeoutMs;
+
+    while (Date.now() < deadline) {
+        if (transfer.cancelled) {
+            throw new Error("Transfer cancelled");
+        }
+
+        if (connection && connection.open) {
+            return;
+        }
+
+        await new Promise(resolve => setTimeout(resolve, 500));
+    }
+
+    throw new Error("Reconnect timed out. Keep both devices open and try again.");
+}
+
+async function announceFileStart(file, fileId, totalChunks) {
+    await waitForConnection();
 
     const readyPromise = waitForControl("file-ready", fileId);
 
@@ -662,44 +832,210 @@ async function sendOneFile(file) {
     });
 
     await readyPromise;
+}
 
-    const startTime = Date.now();
-    let acknowledgedBytes = 0;
+async function requestResumeState(fileId, file, totalChunks) {
+    await waitForConnection();
 
-    for (let base = 0; base < totalChunks;) {
+    const statePromise = waitForControl("resume-state", fileId);
+
+    sendMessage({
+        type: "resume-request",
+        id: fileId,
+        size: file.size,
+        totalChunks: totalChunks
+    });
+
+    return await statePromise;
+}
+
+function restoreAcknowledgedChunks(ranges, totalChunks) {
+    const acknowledged = new Set();
+
+    for (const range of (Array.isArray(ranges) ? ranges : [])) {
+        if (!Array.isArray(range) || range.length !== 2) continue;
+
+        const start = Math.max(0, Math.floor(range[0]));
+        const end = Math.min(totalChunks - 1, Math.floor(range[1]));
+
+        for (let i = start; i <= end; i++) {
+            acknowledged.add(i);
+        }
+    }
+
+    return acknowledged;
+}
+
+async function recoverOutgoingTransfer(file) {
+    const state = await requestResumeState(
+        outgoingTransfer.id,
+        file,
+        outgoingTransfer.totalChunks
+    );
+
+    if (state.status === "saved") {
+        return "saved";
+    }
+
+    if (state.status === "resume") {
+        outgoingTransfer.acknowledged = restoreAcknowledgedChunks(
+            state.ranges,
+            outgoingTransfer.totalChunks
+        );
+        outgoingTransfer.started = true;
+
+        return "resume";
+    }
+
+    outgoingTransfer.acknowledged.clear();
+
+    await announceFileStart(
+        file,
+        outgoingTransfer.id,
+        outgoingTransfer.totalChunks
+    );
+    outgoingTransfer.started = true;
+
+    return "restart";
+}
+
+/* =========================================================
+   SEND FILE USING WINDOWED TRANSFER
+   ========================================================= */
+
+
+async function sendOneFile(file) {
+    const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
+
+    if (!outgoingTransfer || outgoingTransfer.file !== file) {
+        const fileId = Date.now() + "-" +
+            Math.random().toString(36).slice(2);
+
+        outgoingTransfer = {
+            id: fileId,
+            file: file,
+            totalChunks: totalChunks,
+            acknowledged: new Set(),
+            started: false,
+            startTime: Date.now()
+        };
+    }
+
+    const fileId = outgoingTransfer.id;
+    transfer.currentFileId = fileId;
+    currentWindowSize = START_WINDOW_SIZE;
+
+    setProgress(0);
+    setTransferLabel("Preparing " + file.name);
+    setMessage("Waiting for receiver...");
+
+    // Start a new transfer, or recover the existing one after a previous interruption.
+    if (outgoingTransfer.started) {
+        const recovery = await recoverOutgoingTransfer(file);
+
+        if (recovery === "saved") {
+            setMessage(file.name + " was already received successfully.");
+            outgoingTransfer = null;
+            return;
+        }
+    } else {
+        try {
+            await announceFileStart(file, fileId, totalChunks);
+            outgoingTransfer.started = true;
+        } catch (error) {
+            if (transfer.cancelled) throw error;
+            if (connection && connection.open) throw error;
+
+            setMessage("Connection lost. Waiting to resume...");
+            const recovery = await recoverOutgoingTransfer(file);
+
+            if (recovery === "saved") {
+                setMessage(file.name + " was already received successfully.");
+                outgoingTransfer = null;
+                return;
+            }
+        }
+    }
+
+    while (outgoingTransfer.acknowledged.size < totalChunks) {
         if (transfer.cancelled) {
             throw new Error("Transfer cancelled");
         }
 
         if (!connection || !connection.open) {
-            throw new Error("Connection lost");
+            setMessage("Connection lost. Waiting to resume...");
+            const recovery = await recoverOutgoingTransfer(file);
+
+            if (recovery === "saved") {
+                outgoingTransfer = null;
+                return;
+            }
+
+            continue;
         }
 
-        const windowSize = currentWindowSize;
-        const end = Math.min(base + windowSize, totalChunks);
+        let firstMissing = 0;
+        while (
+            firstMissing < totalChunks &&
+            outgoingTransfer.acknowledged.has(firstMissing)
+        ) {
+            firstMissing++;
+        }
+
+        if (firstMissing >= totalChunks) break;
+
+        const windowIndices = [];
+        for (
+            let i = firstMissing;
+            i < totalChunks && windowIndices.length < currentWindowSize;
+            i++
+        ) {
+            if (!outgoingTransfer.acknowledged.has(i)) {
+                windowIndices.push(i);
+            }
+        }
+
         const windowStart = Date.now();
         const tasks = [];
 
-        for (let i = base; i < end; i++) {
-            const start = i * CHUNK_SIZE;
+        for (const index of windowIndices) {
+            const start = index * CHUNK_SIZE;
             const finish = Math.min(start + CHUNK_SIZE, file.size);
-
             const buffer = await file.slice(start, finish).arrayBuffer();
 
-            const task = sendChunkWithRetry(i, buffer, fileId)
-                .then(attempts => {
-                    acknowledgedBytes += buffer.byteLength;
-                    return attempts;
-                });
-
-            tasks.push(task);
+            tasks.push(sendChunkWithRetry(index, buffer, fileId));
         }
 
-        const attemptsUsed = await Promise.all(tasks);
-        const elapsed = Date.now() - windowStart;
-        const hadRetry = attemptsUsed.some(value => value > 1);
+        const results = await Promise.allSettled(tasks);
+        const failed = results.find(result => result.status === "rejected");
 
-        // Adapt window according to network performance.
+        if (failed) {
+            if (
+                !connection ||
+                !connection.open ||
+                /connection|closed|channel/i.test(
+                    failed.reason?.message || ""
+                )
+            ) {
+                setMessage("Connection interrupted. Resuming received chunks...");
+                const recovery = await recoverOutgoingTransfer(file);
+
+                if (recovery === "saved") {
+                    outgoingTransfer = null;
+                    return;
+                }
+
+                continue;
+            }
+
+            throw failed.reason;
+        }
+
+        const elapsed = Date.now() - windowStart;
+        const hadRetry = results.some(
+            result => result.status === "fulfilled" && result.value > 1
+        );
+
         if (hadRetry || elapsed > 15000) {
             currentWindowSize = Math.max(
                 MIN_WINDOW_SIZE,
@@ -712,7 +1048,14 @@ async function sendOneFile(file) {
             );
         }
 
-        base = end;
+        let acknowledgedBytes = 0;
+        for (const index of outgoingTransfer.acknowledged) {
+            const start = index * CHUNK_SIZE;
+            acknowledgedBytes += Math.max(
+                0,
+                Math.min(CHUNK_SIZE, file.size - start)
+            );
+        }
 
         const percent = file.size
             ? (acknowledgedBytes / file.size) * 100
@@ -725,17 +1068,39 @@ async function sendOneFile(file) {
         );
     }
 
-    const savedPromise = waitForControl("file-saved", fileId);
+    // If the final confirmation is lost, reconnect and ask whether the receiver
+    // already saved the file before sending file-end again.
+    while (true) {
+        if (transfer.cancelled) {
+            throw new Error("Transfer cancelled");
+        }
 
-    sendMessage({
-        type: "file-end",
-        id: fileId
-    });
+        try {
+            await waitForConnection();
 
-    await savedPromise;
+            const savedPromise = waitForControl("file-saved", fileId);
+
+            sendMessage({
+                type: "file-end",
+                id: fileId
+            });
+
+            await savedPromise;
+            break;
+
+        } catch (error) {
+            if (transfer.cancelled) throw error;
+            if (connection && connection.open) throw error;
+
+            setMessage("Reconnected. Checking final save status...");
+            const recovery = await recoverOutgoingTransfer(file);
+
+            if (recovery === "saved") break;
+        }
+    }
 
     const seconds = (
-        (Date.now() - startTime) / 1000
+        (Date.now() - outgoingTransfer.startTime) / 1000
     ).toFixed(1);
 
     const speed = (
@@ -750,8 +1115,9 @@ async function sendOneFile(file) {
         seconds + " seconds · " +
         speed + " MB/s"
     );
-}
 
+    outgoingTransfer = null;
+}
 
 /* =========================================================
    SEND SELECTED FILES
@@ -816,6 +1182,7 @@ async function sendFiles() {
 
 function cancelTransfer() {
     transfer.cancelled = true;
+    outgoingTransfer = null;
 
     if (connection && connection.open) {
         try {
