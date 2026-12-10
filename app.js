@@ -331,6 +331,8 @@ async function handleMessage(message) {
 
     if (message.type === "cancel") {
         receiverBuffer.clear();
+        transfer.currentFileId = null;
+        receivedFileSavedId = null;
         setProgress(0);
         setMessage("Sender cancelled transfer");
         return;
