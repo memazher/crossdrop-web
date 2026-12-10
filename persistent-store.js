@@ -4,7 +4,7 @@
   "use strict";
 
   const DB_NAME = "crossdrop-transfer-store";
-  const DB_VERSION = 1;
+  const DB_VERSION = 2;
   let dbPromise = null;
 
   function open() {
@@ -22,6 +22,9 @@
         }
         if (!db.objectStoreNames.contains("chunks")) {
           db.createObjectStore("chunks", { keyPath: "key" });
+        }
+        if (!db.objectStoreNames.contains("files")) {
+          db.createObjectStore("files", { keyPath: "id" });
         }
       };
       request.onsuccess = () => resolve(request.result);
@@ -66,6 +69,15 @@
     return request("transfers", "readonly", store => store.getAll());
   }
 
+  async function putFile(id, file) {
+    return request("files", "readwrite", store => store.put({ id, file }));
+  }
+
+  async function getFile(id) {
+    const record = await request("files", "readonly", store => store.get(id));
+    return record ? record.file : null;
+  }
+
   async function putChunk(fileId, index, data) {
     const key = fileId + ":" + index;
     return request("chunks", "readwrite", store => store.put({ key, fileId, index, data }));
@@ -102,6 +114,7 @@
 
   async function deleteTransfer(fileId) {
     await deleteChunks(fileId);
+    await request("files", "readwrite", store => store.delete(fileId));
     return request("transfers", "readwrite", store => store.delete(fileId));
   }
 
@@ -110,6 +123,8 @@
     putMeta,
     getMeta,
     getAllMeta,
+    putFile,
+    getFile,
     putChunk,
     getChunk,
     getChunkIndexes,
