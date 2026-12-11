@@ -13,17 +13,19 @@ const $ = (id) => document.getElementById(id);
 
 // PERFORMANCE SETTINGS - CROSSDROP v1.6
 const CHUNK_SIZE = 128 * 1024; // 128 KB
-const START_WINDOW_SIZE = 8;
+const START_WINDOW_SIZE = 12;
 const MIN_WINDOW_SIZE = 4;
-const MAX_WINDOW_SIZE = 24;
+const MAX_WINDOW_SIZE = 40;
 
 const ACK_TIMEOUT = 30000;
 const MAX_RETRIES = 4;
 
-const BUFFER_LIMIT = 4 * 1024 * 1024;
+const BUFFER_LIMIT = 6 * 1024 * 1024;
 const BUFFER_CHECK_INTERVAL = 25;
 
 let currentWindowSize = START_WINDOW_SIZE;
+let ackLatencyEwmaMs = 0;
+let connectionDiagnosticsTimer = null;
 
 let peer = null;
 let connection = null;
@@ -464,6 +466,105 @@ function showSelectedFiles() {
         " file(s) · " +
         (total / 1048576).toFixed(2) +
         " MB";
+}
+
+
+/* =========================================================
+   CONNECTION DIAGNOSTICS (v2.3)
+   ========================================================= */
+
+function getUnderlyingPeerConnection() {
+    if (!connection) return null;
+    return connection.peerConnection ||
+        connection._peerConnection ||
+        connection._negotiator?._pc ||
+        null;
+}
+
+async function refreshConnectionDiagnostics() {
+    const routeEl = $("connectionRoute");
+    const rttEl = $("connectionRtt");
+    if (!routeEl || !rttEl) return;
+
+    const pc = getUnderlyingPeerConnection();
+    if (!pc || typeof pc.getStats !== "function") {
+        routeEl.textContent = "Not exposed by browser";
+        rttEl.textContent = "—";
+        return;
+    }
+
+    try {
+        const stats = await pc.getStats();
+        let pair = null;
+
+        for (const report of stats.values()) {
+            if (report.type === "transport" && report.selectedCandidatePairId) {
+                pair = stats.get(report.selectedCandidatePairId) || null;
+                if (pair) break;
+            }
+        }
+
+        if (!pair) {
+            for (const report of stats.values()) {
+                if (report.type === "candidate-pair" &&
+                    report.state === "succeeded" &&
+                    (report.selected || report.nominated)) {
+                    if (!pair ||
+                        (report.bytesSent || 0) + (report.bytesReceived || 0) >
+                        (pair.bytesSent || 0) + (pair.bytesReceived || 0)) {
+                        pair = report;
+                    }
+                }
+            }
+        }
+
+        if (!pair) {
+            routeEl.textContent = "Checking route…";
+            rttEl.textContent = "—";
+            return;
+        }
+
+        const local = stats.get(pair.localCandidateId);
+        const remote = stats.get(pair.remoteCandidateId);
+        const routeKnown = !!(local?.candidateType || remote?.candidateType);
+        const relay = local?.candidateType === "relay" ||
+            remote?.candidateType === "relay";
+
+        routeEl.textContent = !routeKnown
+            ? "Route unknown"
+            : relay ? "TURN Relay" : "Direct P2P";
+        rttEl.textContent = Number.isFinite(pair.currentRoundTripTime)
+            ? Math.round(pair.currentRoundTripTime * 1000) + " ms"
+            : "—";
+    } catch (error) {
+        console.debug("WebRTC diagnostics unavailable:", error);
+        routeEl.textContent = "Diagnostics unavailable";
+        rttEl.textContent = "—";
+    }
+}
+
+function startConnectionDiagnostics() {
+    stopConnectionDiagnostics();
+    refreshConnectionDiagnostics();
+    connectionDiagnosticsTimer = setInterval(refreshConnectionDiagnostics, 2000);
+}
+
+function stopConnectionDiagnostics() {
+    if (connectionDiagnosticsTimer) {
+        clearInterval(connectionDiagnosticsTimer);
+        connectionDiagnosticsTimer = null;
+    }
+    const routeEl = $("connectionRoute");
+    const rttEl = $("connectionRtt");
+    if (routeEl) routeEl.textContent = "Not connected";
+    if (rttEl) rttEl.textContent = "—";
+}
+
+function recordAckLatency(milliseconds) {
+    if (!Number.isFinite(milliseconds) || milliseconds < 0) return;
+    ackLatencyEwmaMs = ackLatencyEwmaMs === 0
+        ? milliseconds
+        : ackLatencyEwmaMs * 0.8 + milliseconds * 0.2;
 }
 
 /* =========================================================
@@ -1004,6 +1105,7 @@ function setupConnection(conn, initiatedByUs = false) {
 
         reconnectAttempts = 0;
         setStatus("Connected");
+        startConnectionDiagnostics();
         setMessage("Device connected successfully");
         updateButtons();
 
@@ -1022,6 +1124,7 @@ function setupConnection(conn, initiatedByUs = false) {
     conn.on("close", () => {
         if (connection !== conn) return;
 
+        stopConnectionDiagnostics();
         setStatus("Disconnected");
         setMessage("Connection closed");
 
@@ -1037,6 +1140,7 @@ function setupConnection(conn, initiatedByUs = false) {
 
         if (connection !== conn) return;
 
+        stopConnectionDiagnostics();
         setMessage("Connection error");
         rejectPending(new Error("Connection error"));
         connection = null;
@@ -1052,6 +1156,7 @@ function setupConnection(conn, initiatedByUs = false) {
 
         reconnectAttempts = 0;
         setStatus("Connected");
+        startConnectionDiagnostics();
         updateButtons();
 
         if (restoreResumeRequested && outgoingTransfer) {
@@ -1225,6 +1330,7 @@ async function sendChunkWithRetry(index, buffer, fileId) {
         try {
             await waitForBuffer();
 
+            const ackStartedAt = Date.now();
             const ackPromise = waitForAck(id);
 
             sendMessage({
@@ -1236,6 +1342,7 @@ async function sendChunkWithRetry(index, buffer, fileId) {
             });
 
             await ackPromise;
+            recordAckLatency(Date.now() - ackStartedAt);
 
             if (
                 outgoingTransfer &&
@@ -1419,6 +1526,7 @@ async function sendOneFile(file) {
     const fileId = outgoingTransfer.id;
     transfer.currentFileId = fileId;
     currentWindowSize = START_WINDOW_SIZE;
+    ackLatencyEwmaMs = 0;
 
     setProgress(0);
     setTransferStats(0, file.size, outgoingTransfer.startTime);
@@ -1554,17 +1662,22 @@ async function sendOneFile(file) {
         const hadRetry = results.some(
             result => result.status === "fulfilled" && result.value > 1
         );
+        const channel = connection && connection.dataChannel;
+        const queueIsHigh = !!channel &&
+            channel.bufferedAmount > BUFFER_LIMIT * 0.75;
+        const ackIsSlow = ackLatencyEwmaMs > 1800;
 
-        if (hadRetry || elapsed > 15000) {
+        // Additive increase / multiplicative decrease: grow carefully when ACKs
+        // are healthy, back off quickly when retries, queueing, or RTT rise.
+        if (hadRetry || queueIsHigh || ackIsSlow || elapsed > 20000) {
             currentWindowSize = Math.max(
                 MIN_WINDOW_SIZE,
-                currentWindowSize - 4
+                Math.floor(currentWindowSize * 0.7)
             );
-        } else if (elapsed < 8000) {
-            currentWindowSize = Math.min(
-                MAX_WINDOW_SIZE,
-                currentWindowSize + 4
-            );
+        } else if (ackLatencyEwmaMs > 0 && ackLatencyEwmaMs < 900 && !queueIsHigh) {
+            currentWindowSize = Math.min(MAX_WINDOW_SIZE, currentWindowSize + 4);
+        } else if (elapsed < 10000 && !queueIsHigh) {
+            currentWindowSize = Math.min(MAX_WINDOW_SIZE, currentWindowSize + 2);
         }
 
         let acknowledgedBytes = 0;

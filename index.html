@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#10131d" />
   <title>CrossDrop — Send files directly</title>
-  <link rel="stylesheet" href="styles.css?v=22" />
+  <link rel="stylesheet" href="styles.css?v=23" />
 </head>
 <body>
   <main class="shell">
@@ -29,6 +29,10 @@
       </div>
       <div class="join-row"><label for="peerCode">Connect to another device</label><div class="join-controls"><input id="peerCode" maxlength="100" placeholder="Enter device code" autocomplete="off" /><button id="connectBtn" type="button">Connect</button></div></div>
       <p class="hint">Both devices need internet for initial pairing. Once connected, file data is sent over a WebRTC peer connection when direct connectivity is available.</p>
+      <div class="connection-diagnostics" aria-live="polite">
+        <span>Route <strong id="connectionRoute">Not connected</strong></span>
+        <span>ICE RTT <strong id="connectionRtt">—</strong></span>
+      </div>
     </section>
 
     <section class="panel transfer-panel">
@@ -60,7 +64,7 @@
   </main>
   <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
-  <script src="persistent-store.js?v=22"></script>
-  <script src="app.js?v=22"></script>
+  <script src="persistent-store.js?v=23"></script>
+  <script src="app.js?v=23"></script>
 </body>
 </html>
