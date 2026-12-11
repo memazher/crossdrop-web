@@ -59,6 +59,7 @@ let restoreCandidate = null;
 let restoreResumeRequested = false;
 let restoredReceiverActive = false;
 let persistentReceiverAvailable = true;
+let peerIdFallbackAttempted = false;
 const PEER_ID_STORAGE_KEY = "crossdrop-peer-id-v18";
 const REMOTE_PEER_STORAGE_KEY = "crossdrop-remote-peer-id-v18";
 
@@ -934,6 +935,20 @@ function initializePeer() {
 
         peer.on("error", error => {
             console.error("Peer error:", error);
+
+            if (
+                error.type === "unavailable-id" &&
+                !peerIdFallbackAttempted &&
+                localStorage.getItem(PEER_ID_STORAGE_KEY)
+            ) {
+                peerIdFallbackAttempted = true;
+                try { localStorage.removeItem(PEER_ID_STORAGE_KEY); } catch (_) {}
+                setMessage("Refreshing the saved device identity...");
+                try { peer.destroy(); } catch (_) {}
+                peer = null;
+                setTimeout(initializePeer, 300);
+                return;
+            }
 
             setStatus("Connection error");
             setMessage("PeerJS error: " + error.type);
