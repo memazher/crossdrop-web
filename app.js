@@ -51,6 +51,7 @@ let transfer = {
 
 const pendingAcks = new Map();
 const pendingControls = new Map();
+const cancelledTransferIds = new Set();
 
 // Keeps the active sender file available while this page remains open.
 let outgoingTransfer = null;
@@ -463,6 +464,7 @@ async function handleMessage(message) {
     }
 
     if (message.type === "file-start") {
+        cancelledTransferIds.delete(message.id);
         receiverBuffer.clear();
         receivedFileSavedId = null;
 
@@ -490,6 +492,10 @@ async function handleMessage(message) {
         setMessage("Preparing to receive file...");
 
         await saveReceiverRecord("active");
+        if (cancelledTransferIds.has(message.id) || transfer.currentFileId !== message.id) {
+            CrossDropStore.deleteTransfer(message.id).catch(console.warn);
+            return;
+        }
 
         sendMessage({
             type: "file-ready",
@@ -562,15 +568,22 @@ async function handleMessage(message) {
     }
 
     if (message.type === "cancel") {
-        const cancelledId = transfer.currentFileId;
-        receiverBuffer.clear();
-        transfer.currentFileId = null;
-        receivedFileSavedId = null;
-        if (cancelledId) {
-            CrossDropStore.deleteTransfer(cancelledId).catch(console.warn);
+        const cancelledId = message.id || transfer.currentFileId;
+        if (!cancelledId) return;
+        cancelledTransferIds.add(cancelledId);
+        if (transfer.currentFileId === cancelledId) {
+            receiverBuffer.clear();
+            transfer.currentFileId = null;
+            transfer.receivedBytes = 0;
+            transfer.fileName = "";
+            transfer.fileSize = 0;
+            transfer.totalChunks = 0;
+            receivedFileSavedId = null;
+            setProgress(0);
+            setTransferLabel("Transfer cancelled");
+            setMessage("Sender cancelled transfer");
         }
-        setProgress(0);
-        setMessage("Sender cancelled transfer");
+        CrossDropStore.deleteTransfer(cancelledId).catch(console.warn);
         return;
     }
 
@@ -585,6 +598,8 @@ async function handleMessage(message) {
 
 async function receiveChunk(message) {
     const { id, index, data } = message;
+    const fileId = message.fileId || transfer.currentFileId;
+    if (!fileId || cancelledTransferIds.has(fileId)) return;
 
     if (
         message.fileId !== undefined &&
@@ -624,22 +639,33 @@ async function receiveChunk(message) {
         }
 
         // Persist the chunk before ACK so the sender can safely skip it after a reload.
+        if (cancelledTransferIds.has(fileId) || transfer.currentFileId !== fileId) return;
+
         if (!receiverBuffer.has(index)) {
             if (persistentReceiverAvailable) {
                 try {
-                    await CrossDropStore.putChunk(transfer.currentFileId, index, buffer);
+                    await CrossDropStore.putChunk(fileId, index, buffer);
                 } catch (storageError) {
                     persistentReceiverAvailable = false;
                     console.warn("Chunk persistence unavailable; continuing in memory:", storageError);
                     setMessage("Local storage is full or unavailable. Continuing without refresh recovery.");
                 }
             }
+            if (cancelledTransferIds.has(fileId) || transfer.currentFileId !== fileId) {
+                CrossDropStore.deleteTransfer(fileId).catch(console.warn);
+                return;
+            }
             receiverBuffer.set(index, buffer);
             transfer.receivedBytes += buffer.byteLength;
         }
 
+        if (cancelledTransferIds.has(fileId) || transfer.currentFileId !== fileId) return;
         if (persistentReceiverAvailable) {
             await saveReceiverRecord("active");
+        }
+        if (cancelledTransferIds.has(fileId) || transfer.currentFileId !== fileId) {
+            CrossDropStore.deleteTransfer(fileId).catch(console.warn);
+            return;
         }
 
         // ACK only after the chunk is stored in memory and, when available, IndexedDB.
@@ -671,6 +697,7 @@ async function receiveChunk(message) {
    ========================================================= */
 
 async function finishReceiving(message) {
+    if (cancelledTransferIds.has(message.id)) return;
     if (message.id !== transfer.currentFileId) {
         setMessage("File transfer ID mismatch");
         return;
@@ -684,6 +711,7 @@ async function finishReceiving(message) {
     const parts = [];
 
     for (let i = 0; i < transfer.totalChunks; i++) {
+        if (cancelledTransferIds.has(message.id) || transfer.currentFileId !== message.id) return;
         let chunk = receiverBuffer.get(i);
 
         if (chunk === true) {
@@ -701,6 +729,8 @@ async function finishReceiving(message) {
     const blob = new Blob(parts, {
         type: transfer.mimeType
     });
+
+    if (cancelledTransferIds.has(message.id) || transfer.currentFileId !== message.id) return;
 
     if (blob.size !== transfer.fileSize) {
         setMessage("File size verification failed");
@@ -1463,7 +1493,7 @@ async function sendFiles() {
             error.message || "Transfer failed"
         );
 
-        if (connection && connection.open) {
+        if (!transfer.cancelled && connection && connection.open) {
             try {
                 sendMessage({
                     type: "error",
@@ -1484,18 +1514,21 @@ async function sendFiles() {
 
 function cancelTransfer() {
     transfer.cancelled = true;
-    if (outgoingTransfer) {
-        CrossDropStore.deleteTransfer(outgoingTransfer.id).catch(console.warn);
-    }
-    outgoingTransfer = null;
+    const cancelledId = (outgoingTransfer && outgoingTransfer.id) || transfer.currentFileId;
 
     if (connection && connection.open) {
         try {
             sendMessage({
-                type: "cancel"
+                type: "cancel",
+                id: cancelledId
             });
         } catch (_) {}
     }
+
+    if (cancelledId) {
+        CrossDropStore.deleteTransfer(cancelledId).catch(console.warn);
+    }
+    outgoingTransfer = null;
 
     rejectPending(new Error("Transfer cancelled"));
 
