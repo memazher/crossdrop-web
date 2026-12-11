@@ -23,3 +23,9 @@
 .transfer-stats span{font-size:10px;color:var(--muted)}
 .transfer-stats strong{font-size:13px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 @media(max-width:420px){.transfer-stats{gap:6px}.transfer-stats>div{padding:9px 7px}.transfer-stats strong{font-size:11px}}
+
+
+/* CrossDrop v2.3 connection diagnostics */
+.connection-diagnostics{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:12px;padding:10px 12px;background:#151b29;border:1px solid var(--line);border-radius:11px;font-size:11px;color:var(--muted)}
+.connection-diagnostics span{display:flex;gap:6px;align-items:center}
+.connection-diagnostics strong{color:var(--text);font-weight:700}
