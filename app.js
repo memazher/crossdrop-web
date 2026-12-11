@@ -492,6 +492,10 @@ async function handleMessage(message) {
         setMessage("Preparing to receive file...");
 
         await saveReceiverRecord("active");
+        if (cancelledTransferIds.has(message.id) || transfer.currentFileId !== message.id) {
+            CrossDropStore.deleteTransfer(message.id).catch(console.warn);
+            return;
+        }
 
         sendMessage({
             type: "file-ready",
@@ -659,7 +663,10 @@ async function receiveChunk(message) {
         if (persistentReceiverAvailable) {
             await saveReceiverRecord("active");
         }
-        if (cancelledTransferIds.has(fileId) || transfer.currentFileId !== fileId) return;
+        if (cancelledTransferIds.has(fileId) || transfer.currentFileId !== fileId) {
+            CrossDropStore.deleteTransfer(fileId).catch(console.warn);
+            return;
+        }
 
         // ACK only after the chunk is stored in memory and, when available, IndexedDB.
         sendMessage({
