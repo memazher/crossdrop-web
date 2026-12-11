@@ -4,7 +4,7 @@
   "use strict";
 
   const DB_NAME = "crossdrop-transfer-store";
-  const DB_VERSION = 2;
+  const DB_VERSION = 3;
   let dbPromise = null;
 
   function open() {
@@ -25,6 +25,9 @@
         }
         if (!db.objectStoreNames.contains("files")) {
           db.createObjectStore("files", { keyPath: "id" });
+        }
+        if (!db.objectStoreNames.contains("history")) {
+          db.createObjectStore("history", { keyPath: "id" });
         }
       };
       request.onsuccess = () => resolve(request.result);
@@ -112,6 +115,18 @@
     });
   }
 
+  async function putHistory(record) {
+    return request("history", "readwrite", store => store.put(record));
+  }
+
+  async function getHistory() {
+    return request("history", "readonly", store => store.getAll());
+  }
+
+  async function clearHistory() {
+    return request("history", "readwrite", store => store.clear());
+  }
+
   async function deleteTransfer(fileId) {
     await deleteChunks(fileId);
     await request("files", "readwrite", store => store.delete(fileId));
@@ -129,6 +144,9 @@
     getChunk,
     getChunkIndexes,
     deleteChunks,
-    deleteTransfer
+    deleteTransfer,
+    putHistory,
+    getHistory,
+    clearHistory
   };
 })();
