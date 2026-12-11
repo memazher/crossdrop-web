@@ -199,8 +199,13 @@ async function renderTransferHistory() {
             details.append(name, meta);
 
             const status = document.createElement("span");
-            const statusText = record.status === "active" ? "Interrupted" :
-                record.status.charAt(0).toUpperCase() + record.status.slice(1);
+            const isCurrentTransfer = record.status === "active" && (
+                (record.role === "sender" && outgoingTransfer?.id === record.transferId && transfer.sending) ||
+                (record.role === "receiver" && transfer.currentFileId === record.transferId && connection?.open)
+            );
+            const statusText = record.status === "active"
+                ? (isCurrentTransfer ? "In progress" : "Interrupted")
+                : record.status.charAt(0).toUpperCase() + record.status.slice(1);
             status.className = "history-status status-" + record.status;
             status.textContent = statusText;
 
