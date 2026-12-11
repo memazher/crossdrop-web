@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#10131d" />
   <title>CrossDrop — Send files directly</title>
-  <link rel="stylesheet" href="styles.css?v=20" />
+  <link rel="stylesheet" href="styles.css?v=21" />
 </head>
 <body>
   <main class="shell">
@@ -37,6 +37,11 @@
       <input id="fileInput" type="file" multiple hidden />
       <div id="selectedFiles" class="selected-files" aria-live="polite">No files selected</div>
       <div class="progress-wrap"><div class="progress-label"><span id="transferLabel">Waiting for a connection</span><span id="progressPercent">0%</span></div><div class="progress-track"><div id="progressBar" class="progress-bar"></div></div></div>
+      <div class="transfer-stats" aria-live="polite">
+        <div><span>Avg speed</span><strong id="transferSpeed">—</strong></div>
+        <div><span>Elapsed</span><strong id="transferElapsed">0:00</strong></div>
+        <div><span>Time left</span><strong id="transferEta">—</strong></div>
+      </div>
       <div class="actions"><button id="sendBtn" type="button" disabled>Send files</button><button id="cancelBtn" class="secondary-button" type="button" disabled>Cancel</button></div>
       <p id="message" class="message" role="status">Connect to another device to begin.</p>
     </section>
@@ -55,7 +60,7 @@
   </main>
   <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
-  <script src="persistent-store.js?v=20"></script>
-  <script src="app.js?v=20"></script>
+  <script src="persistent-store.js?v=21"></script>
+  <script src="app.js?v=21"></script>
 </body>
 </html>

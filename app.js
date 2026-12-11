@@ -307,6 +307,7 @@ async function restorePersistentState() {
             transfer.mimeType = activeReceiver.mimeType;
             transfer.totalChunks = activeReceiver.totalChunks;
             transfer.receivedBytes = activeReceiver.receivedBytes || 0;
+            transfer.startedAt = Date.now();
 
             const indexes = await CrossDropStore.getChunkIndexes(activeReceiver.id);
             receiverBuffer.clear();
@@ -316,6 +317,7 @@ async function restorePersistentState() {
                 ? transfer.receivedBytes / transfer.fileSize * 100
                 : 0;
             setProgress(percent);
+            setTransferStats(transfer.receivedBytes, transfer.fileSize, transfer.startedAt);
             setTransferLabel("Restored " + transfer.fileName);
             setMessage("Interrupted incoming transfer restored. Keep this page open while the sender reconnects.");
         } else if (completedReceiver) {
@@ -398,6 +400,32 @@ function setProgress(percent) {
 function setTransferLabel(message) {
     const el = $("transferLabel");
     if (el) el.textContent = message;
+}
+
+function formatDuration(seconds) {
+    const safeSeconds = Math.max(0, Math.floor(seconds));
+    const minutes = Math.floor(safeSeconds / 60);
+    const remainingSeconds = safeSeconds % 60;
+    return minutes + ":" + String(remainingSeconds).padStart(2, "0");
+}
+
+function setTransferStats(bytesTransferred, totalBytes, startedAt) {
+    const speedEl = $("transferSpeed");
+    const elapsedEl = $("transferElapsed");
+    const etaEl = $("transferEta");
+    if (!speedEl || !elapsedEl || !etaEl) return;
+
+    const elapsedSeconds = Math.max(0, (Date.now() - (startedAt || Date.now())) / 1000);
+    const averageSpeed = elapsedSeconds > 0 ? (bytesTransferred / 1048576) / elapsedSeconds : 0;
+    const remainingBytes = Math.max(0, (totalBytes || 0) - (bytesTransferred || 0));
+
+    speedEl.textContent = averageSpeed > 0 ? averageSpeed.toFixed(2) + " MB/s" : "—";
+    elapsedEl.textContent = formatDuration(elapsedSeconds);
+    etaEl.textContent = remainingBytes <= 0
+        ? "—"
+        : averageSpeed > 0
+            ? formatDuration(remainingBytes / 1048576 / averageSpeed)
+            : "Calculating…";
 }
 
 function updateButtons() {
@@ -590,6 +618,7 @@ async function handleMessage(message) {
         }
 
         setProgress(0);
+        setTransferStats(0, transfer.fileSize, transfer.startedAt);
         setTransferLabel("Receiving " + transfer.fileName);
         setMessage("Preparing to receive file...");
 
@@ -789,6 +818,7 @@ async function receiveChunk(message) {
             : 100;
 
         setProgress(percent);
+        setTransferStats(transfer.receivedBytes, transfer.fileSize, transfer.startedAt);
 
         setMessage(
             "Receiving " +
@@ -1369,6 +1399,7 @@ async function sendOneFile(file) {
     currentWindowSize = START_WINDOW_SIZE;
 
     setProgress(0);
+    setTransferStats(0, file.size, outgoingTransfer.startTime);
     setTransferLabel("Preparing " + file.name);
     setMessage("Waiting for receiver...");
 
@@ -1525,6 +1556,7 @@ async function sendOneFile(file) {
             : 100;
 
         setProgress(percent);
+        setTransferStats(acknowledgedBytes, file.size, outgoingTransfer.startTime);
         setMessage(
             "Sending " + file.name +
             " · " + Math.round(percent) + "%"
@@ -1574,6 +1606,7 @@ async function sendOneFile(file) {
     ).toFixed(2);
 
     setProgress(100);
+    setTransferStats(file.size, file.size, outgoingTransfer.startTime);
     setTransferLabel("Transfer completed");
 
     setMessage(
@@ -1687,6 +1720,7 @@ function cancelTransfer() {
 
     setMessage("Transfer cancelled");
     setProgress(0);
+    setTransferStats(0, 0, Date.now());
     updateButtons();
 }
 
