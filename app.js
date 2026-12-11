@@ -526,10 +526,13 @@ async function refreshConnectionDiagnostics() {
 
         const local = stats.get(pair.localCandidateId);
         const remote = stats.get(pair.remoteCandidateId);
+        const routeKnown = !!(local?.candidateType || remote?.candidateType);
         const relay = local?.candidateType === "relay" ||
             remote?.candidateType === "relay";
 
-        routeEl.textContent = relay ? "TURN Relay" : "Direct P2P";
+        routeEl.textContent = !routeKnown
+            ? "Route unknown"
+            : relay ? "TURN Relay" : "Direct P2P";
         rttEl.textContent = Number.isFinite(pair.currentRoundTripTime)
             ? Math.round(pair.currentRoundTripTime * 1000) + " ms"
             : "—";
