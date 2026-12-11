@@ -86,6 +86,14 @@ async function saveSenderRecord() {
             remotePeerId: remotePeerId || localStorage.getItem(REMOTE_PEER_STORAGE_KEY) || "",
             updatedAt: Date.now()
         });
+        await recordTransferHistory({
+            id: outgoingTransfer.id,
+            role: "sender",
+            fileName: outgoingTransfer.file.name,
+            fileSize: outgoingTransfer.file.size,
+            status: "active",
+            createdAt: outgoingTransfer.startTime
+        });
         return true;
     } catch (error) {
         console.warn("Could not persist sender transfer:", error);
@@ -108,12 +116,100 @@ async function saveReceiverRecord(status = "active") {
             receivedBytes: transfer.receivedBytes,
             updatedAt: Date.now()
         });
+        await recordTransferHistory({
+            id: transfer.currentFileId,
+            role: "receiver",
+            fileName: transfer.fileName,
+            fileSize: transfer.fileSize,
+            status,
+            createdAt: transfer.startedAt
+        });
         return true;
     } catch (error) {
         persistentReceiverAvailable = false;
         console.warn("Receiver persistence unavailable; continuing in memory:", error);
         setMessage("Local storage is unavailable. This transfer can continue, but receiver-side refresh recovery is disabled.");
         return false;
+    }
+}
+
+
+/* =========================================================
+   TRANSFER HISTORY (v2.0)
+   ========================================================= */
+
+async function recordTransferHistory(details) {
+    if (!window.CrossDropStore || !details || !details.id) return;
+    try {
+        const historyId = details.role + ":" + details.id;
+        const existing = await CrossDropStore.getHistory();
+        const previous = existing.find(item => item.id === historyId);
+        await CrossDropStore.putHistory({
+            id: historyId,
+            transferId: details.id,
+            role: details.role,
+            fileName: details.fileName || "Unknown file",
+            fileSize: Number(details.fileSize) || 0,
+            status: details.status || "active",
+            createdAt: previous?.createdAt || details.createdAt || Date.now(),
+            updatedAt: Date.now()
+        });
+        renderTransferHistory();
+    } catch (error) {
+        console.warn("Could not save transfer history:", error);
+    }
+}
+
+async function renderTransferHistory() {
+    const list = $("historyList");
+    const count = $("historyCount");
+    if (!list || !window.CrossDropStore) return;
+
+    try {
+        const records = (await CrossDropStore.getHistory())
+            .sort((a, b) => b.updatedAt - a.updatedAt);
+        if (count) count.textContent = records.length + (records.length === 1 ? " transfer" : " transfers");
+        list.replaceChildren();
+
+        if (!records.length) {
+            const empty = document.createElement("p");
+            empty.className = "history-empty";
+            empty.textContent = "Your transfers will appear here.";
+            list.appendChild(empty);
+            return;
+        }
+
+        for (const record of records) {
+            const item = document.createElement("article");
+            item.className = "history-item";
+
+            const details = document.createElement("div");
+            details.className = "history-details";
+
+            const name = document.createElement("strong");
+            name.className = "history-name";
+            name.textContent = record.fileName || "Unknown file";
+
+            const meta = document.createElement("span");
+            meta.className = "history-meta";
+            const size = (Number(record.fileSize || 0) / 1048576).toFixed(2) + " MB";
+            const date = new Date(record.updatedAt || Date.now()).toLocaleString();
+            meta.textContent = size + " · " + (record.role === "sender" ? "Sent" : "Received") + " · " + date;
+
+            details.append(name, meta);
+
+            const status = document.createElement("span");
+            const statusText = record.status === "active" ? "Interrupted" :
+                record.status.charAt(0).toUpperCase() + record.status.slice(1);
+            status.className = "history-status status-" + record.status;
+            status.textContent = statusText;
+
+            item.append(details, status);
+            list.appendChild(item);
+        }
+    } catch (error) {
+        console.warn("Could not load transfer history:", error);
+        list.textContent = "Transfer history is unavailable in this browser.";
     }
 }
 
@@ -469,6 +565,7 @@ async function handleMessage(message) {
         receivedFileSavedId = null;
 
         transfer.currentFileId = message.id;
+        transfer.startedAt = Date.now();
         transfer.fileName = message.name;
         transfer.fileSize = message.size;
         transfer.mimeType =
@@ -572,6 +669,14 @@ async function handleMessage(message) {
         if (!cancelledId) return;
         cancelledTransferIds.add(cancelledId);
         if (transfer.currentFileId === cancelledId) {
+            recordTransferHistory({
+                id: cancelledId,
+                role: "receiver",
+                fileName: transfer.fileName,
+                fileSize: transfer.fileSize,
+                status: "cancelled",
+                createdAt: transfer.startedAt
+            });
             receiverBuffer.clear();
             transfer.currentFileId = null;
             transfer.receivedBytes = 0;
@@ -757,6 +862,14 @@ async function finishReceiving(message) {
 
     receivedFileSavedId = message.id;
     await saveReceiverRecord("completed");
+    await recordTransferHistory({
+        id: message.id,
+        role: "receiver",
+        fileName: transfer.fileName,
+        fileSize: transfer.fileSize,
+        status: "completed",
+        createdAt: transfer.startedAt
+    });
     receiverBuffer.clear();
     try { await CrossDropStore.deleteChunks(message.id); } catch (error) { console.warn(error); }
 
@@ -1447,6 +1560,14 @@ async function sendOneFile(file) {
         speed + " MB/s"
     );
 
+    await recordTransferHistory({
+        id: fileId,
+        role: "sender",
+        fileName: file.name,
+        fileSize: file.size,
+        status: "completed",
+        createdAt: outgoingTransfer.startTime
+    });
     await CrossDropStore.deleteTransfer(fileId).catch(console.warn);
     outgoingTransfer = null;
 }
@@ -1526,6 +1647,16 @@ function cancelTransfer() {
     }
 
     if (cancelledId) {
+        if (outgoingTransfer) {
+            recordTransferHistory({
+                id: cancelledId,
+                role: "sender",
+                fileName: outgoingTransfer.file.name,
+                fileSize: outgoingTransfer.file.size,
+                status: "cancelled",
+                createdAt: outgoingTransfer.startTime
+            });
+        }
         CrossDropStore.deleteTransfer(cancelledId).catch(console.warn);
     }
     outgoingTransfer = null;
@@ -1613,6 +1744,15 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
 
     await restorePersistentState();
+    await renderTransferHistory();
+    const clearHistoryBtn = $("clearHistoryBtn");
+    if (clearHistoryBtn) {
+        clearHistoryBtn.addEventListener("click", async () => {
+            if (!window.confirm("Clear all transfer history on this device?")) return;
+            await CrossDropStore.clearHistory();
+            await renderTransferHistory();
+        });
+    }
     initializePeer();
     updateButtons();
 });
