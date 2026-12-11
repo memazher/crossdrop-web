@@ -15,3 +15,11 @@
 .history-status.status-cancelled{background:#4b303b;color:#ffb7c5}
 .history-status.status-active{background:#4a402b;color:#f4d58c}
 @media(max-width:420px){.history-item{align-items:flex-start;flex-direction:column}.history-status{align-self:flex-start}.clear-history-button{padding:7px 9px;font-size:10px}}
+
+
+/* CrossDrop v2.1 live transfer statistics */
+.transfer-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin-top:13px}
+.transfer-stats>div{display:flex;flex-direction:column;gap:3px;min-width:0;padding:10px 11px;background:var(--panel2);border:1px solid var(--line);border-radius:11px}
+.transfer-stats span{font-size:10px;color:var(--muted)}
+.transfer-stats strong{font-size:13px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+@media(max-width:420px){.transfer-stats{gap:6px}.transfer-stats>div{padding:9px 7px}.transfer-stats strong{font-size:11px}}
