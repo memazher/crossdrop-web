@@ -60,6 +60,8 @@ let restoreCandidate = null;
 let restoreResumeRequested = false;
 let restoredReceiverActive = false;
 let persistentReceiverAvailable = true;
+let receiverChunksSinceMetaSave = 0;
+const RECEIVER_META_SAVE_BATCH = 8;
 let peerIdFallbackAttempted = false;
 const PEER_ID_STORAGE_KEY = "crossdrop-peer-id-v18";
 const REMOTE_PEER_STORAGE_KEY = "crossdrop-remote-peer-id-v18";
@@ -86,14 +88,6 @@ async function saveSenderRecord() {
             remotePeerId: remotePeerId || localStorage.getItem(REMOTE_PEER_STORAGE_KEY) || "",
             updatedAt: Date.now()
         });
-        await recordTransferHistory({
-            id: outgoingTransfer.id,
-            role: "sender",
-            fileName: outgoingTransfer.file.name,
-            fileSize: outgoingTransfer.file.size,
-            status: "active",
-            createdAt: outgoingTransfer.startTime
-        });
         return true;
     } catch (error) {
         console.warn("Could not persist sender transfer:", error);
@@ -115,14 +109,6 @@ async function saveReceiverRecord(status = "active") {
             totalChunks: transfer.totalChunks,
             receivedBytes: transfer.receivedBytes,
             updatedAt: Date.now()
-        });
-        await recordTransferHistory({
-            id: transfer.currentFileId,
-            role: "receiver",
-            fileName: transfer.fileName,
-            fileSize: transfer.fileSize,
-            status,
-            createdAt: transfer.startedAt
         });
         return true;
     } catch (error) {
@@ -312,6 +298,8 @@ async function restorePersistentState() {
             const indexes = await CrossDropStore.getChunkIndexes(activeReceiver.id);
             receiverBuffer.clear();
             for (const index of indexes) receiverBuffer.set(index, true);
+            transfer.receivedBytes = calculateReceivedBytes(indexes, transfer.fileSize);
+            receiverChunksSinceMetaSave = indexes.length % RECEIVER_META_SAVE_BATCH;
 
             const percent = transfer.fileSize
                 ? transfer.receivedBytes / transfer.fileSize * 100
@@ -400,6 +388,17 @@ function setProgress(percent) {
 function setTransferLabel(message) {
     const el = $("transferLabel");
     if (el) el.textContent = message;
+}
+
+function calculateReceivedBytes(indexes, fileSize) {
+    let total = 0;
+    for (const index of indexes) {
+        const start = index * CHUNK_SIZE;
+        if (start < fileSize) {
+            total += Math.max(0, Math.min(CHUNK_SIZE, fileSize - start));
+        }
+    }
+    return total;
 }
 
 function formatDuration(seconds) {
@@ -623,6 +622,15 @@ async function handleMessage(message) {
         setMessage("Preparing to receive file...");
 
         await saveReceiverRecord("active");
+        receiverChunksSinceMetaSave = 0;
+        await recordTransferHistory({
+            id: message.id,
+            role: "receiver",
+            fileName: transfer.fileName,
+            fileSize: transfer.fileSize,
+            status: "active",
+            createdAt: transfer.startedAt
+        });
         if (cancelledTransferIds.has(message.id) || transfer.currentFileId !== message.id) {
             CrossDropStore.deleteTransfer(message.id).catch(console.warn);
             return;
@@ -662,6 +670,8 @@ async function handleMessage(message) {
             const indexes = await CrossDropStore.getChunkIndexes(message.id);
             receiverBuffer.clear();
             for (const index of indexes) receiverBuffer.set(index, true);
+            transfer.receivedBytes = calculateReceivedBytes(indexes, transfer.fileSize);
+            receiverChunksSinceMetaSave = indexes.length % RECEIVER_META_SAVE_BATCH;
         }
 
         const sameTransfer =
@@ -796,11 +806,16 @@ async function receiveChunk(message) {
             }
             receiverBuffer.set(index, buffer);
             transfer.receivedBytes += buffer.byteLength;
+            receiverChunksSinceMetaSave++;
         }
 
         if (cancelledTransferIds.has(fileId) || transfer.currentFileId !== fileId) return;
-        if (persistentReceiverAvailable) {
+        // The chunk itself is already durable before ACK. Save aggregate metadata
+        // less frequently; resume state is rebuilt from the durable chunk index.
+        if (persistentReceiverAvailable &&
+            receiverChunksSinceMetaSave >= RECEIVER_META_SAVE_BATCH) {
             await saveReceiverRecord("active");
+            receiverChunksSinceMetaSave = 0;
         }
         if (cancelledTransferIds.has(fileId) || transfer.currentFileId !== fileId) {
             CrossDropStore.deleteTransfer(fileId).catch(console.warn);
@@ -1227,7 +1242,6 @@ async function sendChunkWithRetry(index, buffer, fileId) {
                 outgoingTransfer.id === fileId
             ) {
                 outgoingTransfer.acknowledged.add(index);
-                await saveSenderRecord();
             }
 
             return attempt;
@@ -1392,6 +1406,14 @@ async function sendOneFile(file) {
             startTime: Date.now()
         };
         await saveSenderRecord();
+        await recordTransferHistory({
+            id: outgoingTransfer.id,
+            role: "sender",
+            fileName: file.name,
+            fileSize: file.size,
+            status: "active",
+            createdAt: outgoingTransfer.startTime
+        });
     }
 
     const fileId = outgoingTransfer.id;
@@ -1524,6 +1546,9 @@ async function sendOneFile(file) {
 
             throw failed.reason;
         }
+
+        // Persist sender resume metadata once per completed window, not once per chunk.
+        await saveSenderRecord();
 
         const elapsed = Date.now() - windowStart;
         const hadRetry = results.some(
