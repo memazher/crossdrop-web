@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#10131d" />
   <title>CrossDrop — Send files directly</title>
-  <link rel="stylesheet" href="styles.css?v=18.1" />
+  <link rel="stylesheet" href="styles.css?v=20" />
 </head>
 <body>
   <main class="shell">
@@ -41,11 +41,21 @@
       <p id="message" class="message" role="status">Connect to another device to begin.</p>
     </section>
 
+    <section class="panel history-panel">
+      <div class="panel-heading">
+        <div><p class="eyebrow">YOUR ACTIVITY</p><h3>Transfer history</h3><span id="historyCount" class="history-count">0 transfers</span></div>
+        <button id="clearHistoryBtn" class="secondary-button clear-history-button" type="button">Clear history</button>
+      </div>
+      <div id="historyList" class="history-list" aria-live="polite">
+        <p class="history-empty">Your transfers will appear here.</p>
+      </div>
+    </section>
+
     <footer><span>CrossDrop is an experimental browser prototype.</span><span>Interrupted transfers can be restored when browser storage is available.</span></footer>
   </main>
   <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
-  <script src="persistent-store.js?v=18"></script>
-  <script src="app.js?v=19"></script>
+  <script src="persistent-store.js?v=20"></script>
+  <script src="app.js?v=20"></script>
 </body>
 </html>
