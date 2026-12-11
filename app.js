@@ -1373,6 +1373,10 @@ async function sendOneFile(file) {
 
         if (recovery === "saved") {
             setMessage(file.name + " was already received successfully.");
+            await recordTransferHistory({
+                id: outgoingTransfer.id, role: "sender", fileName: file.name,
+                fileSize: file.size, status: "completed", createdAt: outgoingTransfer.startTime
+            });
             await CrossDropStore.deleteTransfer(outgoingTransfer.id).catch(console.warn);
             outgoingTransfer = null;
             return;
@@ -1390,6 +1394,10 @@ async function sendOneFile(file) {
 
             if (recovery === "saved") {
                 setMessage(file.name + " was already received successfully.");
+                await recordTransferHistory({
+                    id: outgoingTransfer.id, role: "sender", fileName: file.name,
+                    fileSize: file.size, status: "completed", createdAt: outgoingTransfer.startTime
+                });
                 await CrossDropStore.deleteTransfer(outgoingTransfer.id).catch(console.warn);
                 outgoingTransfer = null;
                 return;
@@ -1407,6 +1415,11 @@ async function sendOneFile(file) {
             const recovery = await recoverOutgoingTransfer(file);
 
             if (recovery === "saved") {
+                await recordTransferHistory({
+                    id: fileId, role: "sender", fileName: file.name,
+                    fileSize: file.size, status: "completed", createdAt: outgoingTransfer.startTime
+                });
+                await CrossDropStore.deleteTransfer(fileId).catch(console.warn);
                 outgoingTransfer = null;
                 return;
             }
@@ -1461,6 +1474,10 @@ async function sendOneFile(file) {
                 const recovery = await recoverOutgoingTransfer(file);
 
                 if (recovery === "saved") {
+                    await recordTransferHistory({
+                        id: outgoingTransfer.id, role: "sender", fileName: file.name,
+                        fileSize: file.size, status: "completed", createdAt: outgoingTransfer.startTime
+                    });
                     await CrossDropStore.deleteTransfer(outgoingTransfer.id).catch(console.warn);
                     outgoingTransfer = null;
                     return;
