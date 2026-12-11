@@ -123,9 +123,13 @@ function addRestoreButton(record) {
     const button = document.createElement("button");
     button.id = "restoreTransferBtn";
     button.type = "button";
-    button.className = "secondary-button";
-    button.textContent = "Resume previous transfer · " +
-        record.fileName + " · " +
+    button.className = "secondary-button restore-button";
+    button.textContent = "Resume Transfer";
+    button.setAttribute("aria-label", "Resume transfer: " + record.fileName);
+
+    const details = document.createElement("span");
+    details.className = "restore-transfer-info";
+    details.textContent = record.fileName + " · " +
         (record.fileSize / 1048576).toFixed(1) + " MB";
 
     button.addEventListener("click", async () => {
@@ -168,6 +172,7 @@ function addRestoreButton(record) {
     });
 
     actions.appendChild(button);
+    actions.appendChild(details);
 }
 
 async function restorePersistentState() {
